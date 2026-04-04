@@ -9,7 +9,7 @@ import json
 import os
 import statistics
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -266,7 +266,7 @@ def main() -> int:
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     runner = BenchmarkRunner()
-    generated_at = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
+    generated_at = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     cases: list[dict] = []
 
     for case in SEED_CASES:

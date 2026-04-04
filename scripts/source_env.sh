@@ -60,6 +60,12 @@ else
   export PYTHONPATH="${REPO_ROOT}/python:${PYTHONPATH:-}"
 fi
 
+# Prefer the active conda toolchain libraries when present so ptoas and other
+# LLVM/MLIR-based tools resolve the matching libstdc++/libgcc runtime.
+if [[ -n "${CONDA_PREFIX:-}" && -d "${CONDA_PREFIX}/lib" ]]; then
+  export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+fi
+
 if command -v ptoas >/dev/null 2>&1; then
   :
 elif [[ -x "${REPO_ROOT}/../PTOAS/build/tools/ptoas/ptoas" ]]; then

@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +108,7 @@ def main() -> int:
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     runner = BenchmarkRunner()
-    generated_at = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
+    generated_at = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     kernels = []
 
     for name, spec in SPECS:

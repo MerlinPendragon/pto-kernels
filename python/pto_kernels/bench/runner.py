@@ -6,7 +6,7 @@ import importlib.util
 import json
 import shutil
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -64,7 +64,7 @@ class BenchmarkRunner:
         capture_msprof: bool = False,
     ) -> dict[str, Any]:
         spec = load_spec(spec_path)
-        timestamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
+        timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         artifacts_dir = self.results_dir / spec.family / spec.name / timestamp
         latest_dir = self.generated_dir / spec.family / spec.name
         artifacts_dir.mkdir(parents=True, exist_ok=True)
