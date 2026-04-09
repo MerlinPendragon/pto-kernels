@@ -120,6 +120,8 @@ def make_dense_bnsd_inputs(
         ).npu(),
         "output_pto": torch.empty(shape, dtype=torch.float16).npu(),
     }
+    if inputs["pto_stream_count"] > 1:
+        inputs["pto_streams"] = [torch.npu.Stream(device=inputs["output_pto"].device) for _ in range(inputs["pto_stream_count"])]
     if _use_npu_reference(variant):
         inputs["reference"] = run_torch_npu_flash_attention_score(inputs)[0].float().cpu()
     else:
@@ -153,7 +155,7 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
     stream_count = int(inputs.get("pto_stream_count", 1))
 
     if stream_count > 1:
-        streams = [torch.npu.Stream(device=output.device) for _ in range(stream_count)]
+        streams = inputs["pto_streams"]
         for batch_idx in range(variant.batch):
             for head_idx in range(variant.heads):
                 stream_idx = head_idx % stream_count
