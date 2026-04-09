@@ -25,7 +25,7 @@ def _config() -> DenseAttentionConfig:
         qk_base_m = 32
         qk_base_n = 64
     if seq_len >= 8192 and pv_base_m == 16:
-        pv_base_m = 32
+        pv_base_m = 64
     if seq_len >= 8192 and pv_base_n == 32:
         pv_base_n = 128
     if seq_len >= 8192 and pv_base_k == 32:
