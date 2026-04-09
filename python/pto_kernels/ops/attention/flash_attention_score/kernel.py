@@ -23,7 +23,7 @@ def _config() -> DenseAttentionConfig:
     pv_base_k = tuned_int("PTO_ATTENTION_PV_BASE_K", 32, valid_values=(16, 32, 64))
     if seq_len >= 8192 and qk_base_m == 16 and qk_base_n == 16:
         qk_base_m = 128
-        qk_base_n = 64
+        qk_base_n = 128
     if seq_len >= 8192 and pv_base_m == 16:
         pv_base_m = 64
     if seq_len >= 8192 and pv_base_n == 32:
