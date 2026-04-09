@@ -246,7 +246,11 @@ def build_qk_stage(*, config: DenseAttentionConfig, output_dir):
             q_tile_buf_next = pto.alloc_tile(q_tile) if config.qk_iters > 1 else None
             kt_tile_buf_next = pto.alloc_tile(kt_tile) if config.qk_iters > 1 else None
 
-            for logical_block in pto.range(bid, cTotalTiles, num_blocks):
+            tiles_per_block = s.ceil_div(cTotalTiles, num_blocks)
+            block_start = s.min_u(bid * tiles_per_block, cTotalTiles)
+            block_end = s.min_u(block_start + tiles_per_block, cTotalTiles)
+
+            for logical_block in pto.range(block_start, block_end, c1):
                 m_idx, n_idx = _row_major_tile_indices(logical_block, cNTiles)
                 m_off = m_idx * cBaseM
                 n_off = n_idx * cBaseN
@@ -407,7 +411,11 @@ def build_pv_stage(*, config: DenseAttentionConfig, output_dir):
             p_tile_buf_next = pto.alloc_tile(p_tile) if config.pv_iters > 1 else None
             v_tile_buf_next = pto.alloc_tile(v_tile) if config.pv_iters > 1 else None
 
-            for logical_block in pto.range(bid, cTotalTiles, num_blocks):
+            tiles_per_block = s.ceil_div(cTotalTiles, num_blocks)
+            block_start = s.min_u(bid * tiles_per_block, cTotalTiles)
+            block_end = s.min_u(block_start + tiles_per_block, cTotalTiles)
+
+            for logical_block in pto.range(block_start, block_end, c1):
                 m_idx, n_idx = _row_major_tile_indices(logical_block, cNTiles)
                 m_off = m_idx * cBaseM
                 n_off = n_idx * cBaseN
