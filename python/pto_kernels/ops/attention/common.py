@@ -98,15 +98,16 @@ def _qk_meta_data(*, base_m: int, base_k: int, base_n: int):
 
 def _softmax_meta_data(config: DenseAttentionConfig):
     dtype = pto.float16
+    row_batch = 2 if config.seq_len >= 8192 else 1
 
     ptr = pto.PtrType(dtype)
     tensor = pto.TensorType(rank=2, dtype=dtype)
-    row_view = pto.SubTensorType(shape=[1, config.scores_dim], dtype=dtype)
+    row_view = pto.SubTensorType(shape=[row_batch, config.scores_dim], dtype=dtype)
 
     cfg = pto.TileBufConfig()
     row_tile = pto.TileBufType(
-        shape=[1, config.scores_dim],
-        valid_shape=[1, -1],
+        shape=[row_batch, config.scores_dim],
+        valid_shape=[row_batch, -1],
         dtype=dtype,
         memory_space="VEC",
         config=cfg,
@@ -321,6 +322,9 @@ def build_qk_stage(*, config: DenseAttentionConfig, output_dir):
 
 
 def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
+    row_batch = 2 if config.seq_len >= 8192 else 1
+    total_row_chunks = config.seq_len // row_batch
+
     @jit(
         meta_data=lambda: _softmax_meta_data(config),
         output_dir=output_dir,
@@ -333,15 +337,17 @@ def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
         c1 = const(1)
         cSeq = const(config.seq_len)
         cScores = const(config.scores_dim)
+        cRowBatch = const(row_batch)
+        cTotalRowChunks = const(total_row_chunks)
 
         tv_scores = pto.as_tensor(tensor, ptr=scores_ptr, shape=[cSeq, cScores], strides=[cScores, c1])
 
         with pto.vector_section():
             bid = s.index_cast(pto.get_block_idx())
             num_blocks = s.index_cast(pto.get_block_num())
-            rows_per_core = s.ceil_div(cSeq, num_blocks)
-            row_start = bid * rows_per_core
-            row_end = s.min_u(row_start + rows_per_core, cSeq)
+            row_chunks_per_core = s.ceil_div(cTotalRowChunks, num_blocks)
+            chunk_start = bid * row_chunks_per_core
+            chunk_end = s.min_u(chunk_start + row_chunks_per_core, cTotalRowChunks)
 
             row_in = pto.alloc_tile(row_tile, valid_col=cScores)
             row_tmp = pto.alloc_tile(row_tile, valid_col=cScores)
@@ -349,8 +355,11 @@ def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
             scalar = pto.alloc_tile(row_tile, valid_col=c1)
             scalar_expanded = pto.alloc_tile(row_tile, valid_col=cScores)
 
-            for row_idx in pto.range(row_start, row_end, c1):
-                sv_row = pto.slice_view(row_view, source=tv_scores, offsets=[row_idx, c0], sizes=[c1, cScores])
+            for chunk_idx in pto.range(chunk_start, chunk_end, c1):
+                row_idx = chunk_idx * cRowBatch
+                sv_row = pto.slice_view(
+                    row_view, source=tv_scores, offsets=[row_idx, c0], sizes=[cRowBatch, cScores]
+                )
                 pto.load(sv_row, row_in)
 
                 tile.row_max(row_in, row_tmp, scalar)
