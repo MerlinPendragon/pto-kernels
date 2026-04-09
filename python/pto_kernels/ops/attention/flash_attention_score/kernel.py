@@ -20,6 +20,7 @@ def _config() -> DenseAttentionConfig:
     qk_base_n = tuned_int("PTO_ATTENTION_QK_BASE_N", 16, valid_values=(16, 32, 64))
     pv_base_m = tuned_int("PTO_ATTENTION_PV_BASE_M", 16, valid_values=(16, 32, 64))
     pv_base_n = tuned_int("PTO_ATTENTION_PV_BASE_N", 32, valid_values=(32, 64, 128))
+    pv_base_k = tuned_int("PTO_ATTENTION_PV_BASE_K", 32, valid_values=(16, 32, 64))
     if seq_len >= 8192 and qk_base_m == 16 and qk_base_n == 16:
         qk_base_m = 32
         qk_base_n = 64
@@ -27,6 +28,8 @@ def _config() -> DenseAttentionConfig:
         pv_base_m = 32
     if seq_len >= 8192 and pv_base_n == 32:
         pv_base_n = 64
+    if seq_len >= 8192 and pv_base_k == 32:
+        pv_base_k = 64
 
     return DenseAttentionConfig(
         seq_len=seq_len,
@@ -38,7 +41,7 @@ def _config() -> DenseAttentionConfig:
         qk_block_dim=tuned_int("PTO_ATTENTION_QK_BLOCK_DIM", 8, valid_values=(1, 2, 4, 8, 16, 20)),
         pv_base_m=pv_base_m,
         pv_base_n=pv_base_n,
-        pv_base_k=tuned_int("PTO_ATTENTION_PV_BASE_K", 32, valid_values=(16, 32, 64)),
+        pv_base_k=pv_base_k,
         pv_block_dim=tuned_int("PTO_ATTENTION_PV_BLOCK_DIM", 8, valid_values=(1, 2, 4, 8, 16, 20)),
         softmax_block_dim=tuned_int("PTO_ATTENTION_SOFTMAX_BLOCK_DIM", 8, valid_values=(1, 2, 4, 8, 16, 20)),
     )
