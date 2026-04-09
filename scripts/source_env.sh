@@ -60,6 +60,20 @@ else
   export PYTHONPATH="${REPO_ROOT}/python:${PYTHONPATH:-}"
 fi
 
+# Some bring-up hosts do not install a top-level `mlir` Python package into the
+# active conda env, but Triton may already have a compatible MLIR bundle.
+if ! python3 -c "import mlir" >/dev/null 2>&1; then
+  for mlir_root in \
+    "${HOME}/.triton/llvm/llvm-b5cc222d-ubuntu-arm64/python_packages/mlir_core" \
+    "${HOME}/.triton/llvm/llvm-linux-aarch64/python_packages/mlir_core" \
+    "${HOME}/.triton/llvm/llvm-linux-x86_64/python_packages/mlir_core"; do
+    if [[ -d "${mlir_root}/mlir" ]]; then
+      export PYTHONPATH="${mlir_root}:${PYTHONPATH:-}"
+      break
+    fi
+  done
+fi
+
 # Prefer the active conda toolchain libraries when present so ptoas and other
 # LLVM/MLIR-based tools resolve the matching libstdc++/libgcc runtime.
 if [[ -n "${CONDA_PREFIX:-}" && -d "${CONDA_PREFIX}/lib" ]]; then
