@@ -151,6 +151,31 @@ def _pv_meta_data(*, base_m: int, base_k: int, base_n: int):
     }
 
 
+def _load_qk_operands(
+    *,
+    tv_query,
+    tv_key_t,
+    view_q,
+    view_kt,
+    q_mat_tile,
+    kt_mat_tile,
+    q_tile_buf,
+    kt_tile_buf,
+    m_off,
+    n_off,
+    k_off,
+    base_m,
+    base_k,
+    base_n,
+):
+    sv_q = pto.slice_view(view_q, source=tv_query, offsets=[m_off, k_off], sizes=[base_m, base_k])
+    sv_kt = pto.slice_view(view_kt, source=tv_key_t, offsets=[k_off, n_off], sizes=[base_k, base_n])
+    pto.load(sv_q, q_mat_tile)
+    pto.load(sv_kt, kt_mat_tile)
+    tile.mov(q_mat_tile, q_tile_buf)
+    tile.mov(kt_mat_tile, kt_tile_buf)
+
+
 def _load_pv_operands(
     *,
     tv_scores,
@@ -201,7 +226,6 @@ def build_qk_stage(*, config: DenseAttentionConfig, output_dir):
         cBaseM = const(config.qk_base_m)
         cBaseN = const(config.qk_base_n)
         cBaseK = const(config.qk_base_k)
-        cIter = const(config.qk_iters)
         cTotalTiles = const(total_tiles)
         cNTiles = const(total_n_tiles)
 
@@ -217,31 +241,72 @@ def build_qk_stage(*, config: DenseAttentionConfig, output_dir):
             q_tile_buf = pto.alloc_tile(q_tile)
             kt_tile_buf = pto.alloc_tile(kt_tile)
             scores_acc_tile = pto.alloc_tile(scores_acc)
+            q_mat_tile_next = pto.alloc_tile(q_mat) if config.qk_iters > 1 else None
+            kt_mat_tile_next = pto.alloc_tile(kt_mat) if config.qk_iters > 1 else None
+            q_tile_buf_next = pto.alloc_tile(q_tile) if config.qk_iters > 1 else None
+            kt_tile_buf_next = pto.alloc_tile(kt_tile) if config.qk_iters > 1 else None
 
             for logical_block in pto.range(bid, cTotalTiles, num_blocks):
                 m_idx, n_idx = _row_major_tile_indices(logical_block, cNTiles)
                 m_off = m_idx * cBaseM
                 n_off = n_idx * cBaseN
 
-                for i in pto.range(c0, cIter, c1):
-                    k_off = i * cBaseK
-                    sv_q = pto.slice_view(
-                        view_q, source=tv_query, offsets=[m_off, k_off], sizes=[cBaseM, cBaseK]
-                    )
-                    sv_kt = pto.slice_view(
-                        view_kt, source=tv_key_t, offsets=[k_off, n_off], sizes=[cBaseK, cBaseN]
-                    )
+                _load_qk_operands(
+                    tv_query=tv_query,
+                    tv_key_t=tv_key_t,
+                    view_q=view_q,
+                    view_kt=view_kt,
+                    q_mat_tile=q_mat_tile,
+                    kt_mat_tile=kt_mat_tile,
+                    q_tile_buf=q_tile_buf,
+                    kt_tile_buf=kt_tile_buf,
+                    m_off=m_off,
+                    n_off=n_off,
+                    k_off=c0,
+                    base_m=cBaseM,
+                    base_k=cBaseK,
+                    base_n=cBaseN,
+                )
 
-                    pto.load(sv_q, q_mat_tile)
-                    pto.load(sv_kt, kt_mat_tile)
-                    tile.mov(q_mat_tile, q_tile_buf)
-                    tile.mov(kt_mat_tile, kt_tile_buf)
+                if config.qk_iters == 1:
+                    tile.matmul(q_tile_buf, kt_tile_buf, scores_acc_tile)
+                else:
+                    current_q_mat = q_mat_tile
+                    current_kt_mat = kt_mat_tile
+                    current_q_tile = q_tile_buf
+                    current_kt_tile = kt_tile_buf
+                    next_q_mat = q_mat_tile_next
+                    next_kt_mat = kt_mat_tile_next
+                    next_q_tile = q_tile_buf_next
+                    next_kt_tile = kt_tile_buf_next
 
-                    pto.cond(
-                        s.eq(i, c0),
-                        lambda: tile.matmul(q_tile_buf, kt_tile_buf, scores_acc_tile),
-                        lambda: tile.matmul_acc(scores_acc_tile, q_tile_buf, kt_tile_buf, scores_acc_tile),
-                    )
+                    for i in range(1, config.qk_iters):
+                        _load_qk_operands(
+                            tv_query=tv_query,
+                            tv_key_t=tv_key_t,
+                            view_q=view_q,
+                            view_kt=view_kt,
+                            q_mat_tile=next_q_mat,
+                            kt_mat_tile=next_kt_mat,
+                            q_tile_buf=next_q_tile,
+                            kt_tile_buf=next_kt_tile,
+                            m_off=m_off,
+                            n_off=n_off,
+                            k_off=const(i * config.qk_base_k),
+                            base_m=cBaseM,
+                            base_k=cBaseK,
+                            base_n=cBaseN,
+                        )
+                        if i == 1:
+                            tile.matmul(current_q_tile, current_kt_tile, scores_acc_tile)
+                        else:
+                            tile.matmul_acc(scores_acc_tile, current_q_tile, current_kt_tile, scores_acc_tile)
+                        current_q_mat, next_q_mat = next_q_mat, current_q_mat
+                        current_kt_mat, next_kt_mat = next_kt_mat, current_kt_mat
+                        current_q_tile, next_q_tile = next_q_tile, current_q_tile
+                        current_kt_tile, next_kt_tile = next_kt_tile, current_kt_tile
+
+                    tile.matmul_acc(scores_acc_tile, current_q_tile, current_kt_tile, scores_acc_tile)
 
                 sv_scores = pto.slice_view(
                     view_scores, source=tv_scores, offsets=[m_off, n_off], sizes=[cBaseM, cBaseN]
