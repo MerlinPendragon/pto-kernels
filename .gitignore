@@ -12,3 +12,4 @@ doxygen/documentation/
 benchmark_data/
 .DS_Store
 bench/results/
+.qoder/
