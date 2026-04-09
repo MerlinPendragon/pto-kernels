@@ -55,6 +55,12 @@ def _launch_block_dim(total_tiles: int, requested: int) -> int:
     return max(1, min(total_tiles, requested))
 
 
+def _launch_qk_block_dim(total_tiles: int, requested: int, seq_len: int) -> int:
+    if seq_len >= 8192 and total_tiles >= 16:
+        return max(1, min(total_tiles, 16))
+    return _launch_block_dim(total_tiles, requested)
+
+
 def _launch_row_block_dim(total_rows: int, requested: int) -> int:
     if total_rows >= 20:
         return max(1, min(total_rows, max(requested, 20)))
@@ -214,7 +220,7 @@ def build_qk_stage(*, config: DenseAttentionConfig, output_dir):
             base_n=config.qk_base_n,
         ),
         output_dir=output_dir,
-        block_dim=_launch_block_dim(total_tiles, config.qk_block_dim),
+        block_dim=_launch_qk_block_dim(total_tiles, config.qk_block_dim, config.seq_len),
         enable_insert_sync=True,
         npu_arch="dav-2201",
     )
