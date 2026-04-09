@@ -122,6 +122,16 @@ def make_dense_bnsd_inputs(
     }
     if inputs["pto_stream_count"] > 1:
         inputs["pto_streams"] = [torch.npu.Stream(device=inputs["output_pto"].device) for _ in range(inputs["pto_stream_count"])]
+    inputs["pto_head_views"] = [
+        (
+            inputs["output_pto"][batch_idx, head_idx],
+            inputs["query_pto"][batch_idx, head_idx],
+            inputs["key_t"][batch_idx, head_idx],
+            inputs["value"][batch_idx, head_idx],
+        )
+        for batch_idx in range(variant.batch)
+        for head_idx in range(variant.heads)
+    ]
     if _use_npu_reference(variant):
         inputs["reference"] = run_torch_npu_flash_attention_score(inputs)[0].float().cpu()
     else:
@@ -153,31 +163,30 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
     key_t = inputs["key_t"]
     value = inputs["value"]
     stream_count = int(inputs.get("pto_stream_count", 1))
+    head_views = inputs["pto_head_views"]
 
     if stream_count > 1:
         streams = inputs["pto_streams"]
         heads_per_stream = (variant.heads + stream_count - 1) // stream_count
-        for batch_idx in range(variant.batch):
-            for head_idx in range(variant.heads):
-                stream_idx = min(head_idx // heads_per_stream, stream_count - 1)
-                stream = streams[stream_idx]
-                wrapper(
-                    output[batch_idx, head_idx],
-                    scores[stream_idx],
-                    query[batch_idx, head_idx],
-                    key_t[batch_idx, head_idx],
-                    value[batch_idx, head_idx],
-                    stream_ptr=stream.npu_stream,
-                )
+        for flat_head_idx, (out_view, query_view, key_t_view, value_view) in enumerate(head_views):
+            stream_idx = min((flat_head_idx % variant.heads) // heads_per_stream, stream_count - 1)
+            stream = streams[stream_idx]
+            wrapper(
+                out_view,
+                scores[stream_idx],
+                query_view,
+                key_t_view,
+                value_view,
+                stream_ptr=stream.npu_stream,
+            )
         return inputs["output_pto"]
 
-    for batch_idx in range(variant.batch):
-        for head_idx in range(variant.heads):
-            wrapper(
-                output[batch_idx, head_idx],
-                scores[0],
-                query[batch_idx, head_idx],
-                key_t[batch_idx, head_idx],
-                value[batch_idx, head_idx],
-            )
+    for out_view, query_view, key_t_view, value_view in head_views:
+        wrapper(
+            out_view,
+            scores[0],
+            query_view,
+            key_t_view,
+            value_view,
+        )
     return inputs["output_pto"]
