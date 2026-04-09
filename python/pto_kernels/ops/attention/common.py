@@ -56,8 +56,8 @@ def _launch_block_dim(total_tiles: int, requested: int) -> int:
 
 
 def _launch_qk_block_dim(total_tiles: int, requested: int, seq_len: int) -> int:
-    if seq_len >= 8192 and total_tiles >= 16:
-        return max(1, min(total_tiles, 16))
+    if seq_len >= 8192 and total_tiles >= 20:
+        return max(1, min(total_tiles, 20))
     return _launch_block_dim(total_tiles, requested)
 
 
