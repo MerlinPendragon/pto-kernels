@@ -50,6 +50,8 @@ class DenseAttentionConfig:
 
 
 def _launch_block_dim(total_tiles: int, requested: int) -> int:
+    if total_tiles >= 20:
+        return max(1, min(total_tiles, max(requested, 20)))
     return max(1, min(total_tiles, requested))
 
 
