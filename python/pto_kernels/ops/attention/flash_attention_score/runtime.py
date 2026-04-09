@@ -166,9 +166,7 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
                     value[batch_idx, head_idx],
                     stream_ptr=stream.npu_stream,
                 )
-        for stream in streams:
-            stream.synchronize()
-        return inputs["output_pto"].float()
+        return inputs["output_pto"]
 
     for batch_idx in range(variant.batch):
         for head_idx in range(variant.heads):
@@ -179,4 +177,4 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
                 key_t[batch_idx, head_idx],
                 value[batch_idx, head_idx],
             )
-    return inputs["output_pto"].float()
+    return inputs["output_pto"]
