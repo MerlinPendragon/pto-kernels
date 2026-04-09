@@ -357,6 +357,7 @@ def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
 
             row_in = pto.alloc_tile(row_tile, valid_col=cScores)
             row_tmp = pto.alloc_tile(row_tile, valid_col=cScores)
+            row_tmp2 = pto.alloc_tile(row_tile, valid_col=cScores)
             scalar = pto.alloc_tile(row_tile, valid_col=c1)
             scalar_expanded = pto.alloc_tile(row_tile, valid_col=cScores)
 
@@ -369,13 +370,13 @@ def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
 
                 tile.row_max(row_in, row_tmp, scalar)
                 tile.row_expand(scalar, scalar_expanded)
-                tile.sub(row_in, scalar_expanded, row_in)
-                tile.exp(row_in, row_in)
+                tile.sub(row_in, scalar_expanded, row_tmp)
+                tile.exp(row_tmp, row_tmp)
 
-                tile.row_sum(row_in, row_tmp, scalar)
+                tile.row_sum(row_tmp, row_tmp2, scalar)
                 tile.row_expand(scalar, scalar_expanded)
-                tile.div(row_in, scalar_expanded, row_in)
-                pto.store(row_in, sv_row)
+                tile.div(row_tmp, scalar_expanded, row_tmp2)
+                pto.store(row_tmp2, sv_row)
 
     return dense_attention_row_softmax
 
