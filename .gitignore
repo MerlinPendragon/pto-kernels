@@ -11,4 +11,4 @@ kernel_meta/
 doxygen/documentation/
 benchmark_data/
 .DS_Store
-bench/results/attention/
+bench/results/
