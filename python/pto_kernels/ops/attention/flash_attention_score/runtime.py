@@ -84,6 +84,12 @@ def _use_npu_reference(variant: DenseBnsdVariant) -> bool:
     return score_elements > 4_194_304
 
 
+def _pto_stream_count(variant: DenseBnsdVariant) -> int:
+    if variant.heads >= 2 and variant.seq_len >= 8192:
+        return 2
+    return 1
+
+
 def make_dense_bnsd_inputs(
     variant: DenseBnsdVariant = VARIANT,
     *,
@@ -108,8 +114,9 @@ def make_dense_bnsd_inputs(
         "key": key_cpu.npu(),
         "value": value_cpu.npu(),
         "key_t": key_cpu.transpose(-1, -2).contiguous().npu(),
+        "pto_stream_count": _pto_stream_count(variant),
         "scores_pto": torch.empty(
-            (variant.seq_len, variant.seq_len), dtype=torch.float16
+            (_pto_stream_count(variant), variant.seq_len, variant.seq_len), dtype=torch.float16
         ).npu(),
         "output_pto": torch.empty(shape, dtype=torch.float16).npu(),
     }
@@ -143,12 +150,31 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
     query = inputs["query_pto"]
     key_t = inputs["key_t"]
     value = inputs["value"]
+    stream_count = int(inputs.get("pto_stream_count", 1))
+
+    if stream_count > 1:
+        streams = [torch.npu.Stream(device=output.device) for _ in range(stream_count)]
+        for batch_idx in range(variant.batch):
+            for head_idx in range(variant.heads):
+                stream_idx = head_idx % stream_count
+                stream = streams[stream_idx]
+                wrapper(
+                    output[batch_idx, head_idx],
+                    scores[stream_idx],
+                    query[batch_idx, head_idx],
+                    key_t[batch_idx, head_idx],
+                    value[batch_idx, head_idx],
+                    stream_ptr=stream.npu_stream,
+                )
+        for stream in streams:
+            stream.synchronize()
+        return inputs["output_pto"].float()
 
     for batch_idx in range(variant.batch):
         for head_idx in range(variant.heads):
             wrapper(
                 output[batch_idx, head_idx],
-                scores,
+                scores[0],
                 query[batch_idx, head_idx],
                 key_t[batch_idx, head_idx],
                 value[batch_idx, head_idx],
