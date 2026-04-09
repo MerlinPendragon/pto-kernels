@@ -122,6 +122,7 @@ def make_dense_bnsd_inputs(
     }
     if inputs["pto_stream_count"] > 1:
         inputs["pto_streams"] = [torch.npu.Stream(device=inputs["output_pto"].device) for _ in range(inputs["pto_stream_count"])]
+        inputs["pto_stream_ptrs"] = [stream.npu_stream for stream in inputs["pto_streams"]]
     inputs["pto_head_views"] = [
         (
             inputs["output_pto"][batch_idx, head_idx],
@@ -167,6 +168,7 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
 
     if stream_count > 1:
         streams = inputs["pto_streams"]
+        stream_ptrs = inputs["pto_stream_ptrs"]
         heads_per_stream = (variant.heads + stream_count - 1) // stream_count
         for flat_head_idx, (out_view, query_view, key_t_view, value_view) in enumerate(head_views):
             stream_idx = min((flat_head_idx % variant.heads) // heads_per_stream, stream_count - 1)
@@ -177,7 +179,7 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
                 query_view,
                 key_t_view,
                 value_view,
-                stream_ptr=stream.npu_stream,
+                stream_ptr=stream_ptrs[stream_idx],
             )
         return inputs["output_pto"]
 
