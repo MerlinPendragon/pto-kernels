@@ -55,6 +55,12 @@ def _launch_block_dim(total_tiles: int, requested: int) -> int:
     return max(1, min(total_tiles, requested))
 
 
+def _launch_row_block_dim(total_rows: int, requested: int) -> int:
+    if total_rows >= 20:
+        return max(1, min(total_rows, max(requested, 20)))
+    return max(1, min(total_rows, requested))
+
+
 def _row_major_tile_indices(logical_block, total_n_tiles):
     return logical_block // total_n_tiles, logical_block % total_n_tiles
 
@@ -224,7 +230,7 @@ def build_row_softmax_stage(*, config: DenseAttentionConfig, output_dir):
     @jit(
         meta_data=lambda: _softmax_meta_data(config),
         output_dir=output_dir,
-        block_dim=max(1, min(config.seq_len, config.softmax_block_dim)),
+        block_dim=_launch_row_block_dim(config.seq_len, config.softmax_block_dim),
         enable_insert_sync=True,
         npu_arch="dav-2201",
     )
