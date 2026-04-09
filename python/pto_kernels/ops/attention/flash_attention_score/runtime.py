@@ -156,9 +156,10 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
 
     if stream_count > 1:
         streams = inputs["pto_streams"]
+        heads_per_stream = (variant.heads + stream_count - 1) // stream_count
         for batch_idx in range(variant.batch):
             for head_idx in range(variant.heads):
-                stream_idx = head_idx % stream_count
+                stream_idx = min(head_idx // heads_per_stream, stream_count - 1)
                 stream = streams[stream_idx]
                 wrapper(
                     output[batch_idx, head_idx],
