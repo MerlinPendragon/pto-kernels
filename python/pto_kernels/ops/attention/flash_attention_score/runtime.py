@@ -37,16 +37,19 @@ class DenseBnsdVariant:
             "query": shape,
             "key": shape,
             "value": shape,
-            "scores": [self.seq_len, self.seq_len],
+            "scores": [self.batch, self.heads, self.seq_len, self.seq_len],
             "output": shape,
         }
 
 
 VARIANT = DenseBnsdVariant()
+# VARIANTS = (
+#     DenseBnsdVariant(batch=1, heads=1, seq_len=32, head_dim=64, seed=0),
+#     DenseBnsdVariant(batch=1, heads=1, seq_len=64, head_dim=64, seed=1),
+#     DenseBnsdVariant(batch=1, heads=1, seq_len=32, head_dim=128, seed=2),
+# )
 VARIANTS = (
-    DenseBnsdVariant(batch=1, heads=1, seq_len=32, head_dim=64, seed=0),
-    DenseBnsdVariant(batch=1, heads=1, seq_len=64, head_dim=64, seed=1),
-    DenseBnsdVariant(batch=1, heads=1, seq_len=32, head_dim=128, seed=2),
+    DenseBnsdVariant(batch=1, heads=16, seq_len=8192, head_dim=512, seed=0),
 )
 
 
@@ -74,6 +77,13 @@ def _reference_cpu(
     ).to(torch.float16).float()
 
 
+def _use_npu_reference(variant: DenseBnsdVariant) -> bool:
+    # Large attention problems make the eager CPU SDPA reference path
+    # impractically expensive in memory/time for benchmark bring-up.
+    score_elements = variant.batch * variant.heads * variant.seq_len * variant.seq_len
+    return score_elements > 4_194_304
+
+
 def make_dense_bnsd_inputs(
     variant: DenseBnsdVariant = VARIANT,
     *,
@@ -89,7 +99,7 @@ def make_dense_bnsd_inputs(
     key_cpu = torch.randn(shape, generator=generator, dtype=torch.float32).mul(variant.input_scale).to(torch.float16)
     value_cpu = torch.randn(shape, generator=generator, dtype=torch.float32).mul(variant.input_scale).to(torch.float16)
 
-    return {
+    inputs = {
         "device": device,
         "variant": variant.as_dict(),
         "shape_summary": variant.shape_summary,
@@ -102,8 +112,12 @@ def make_dense_bnsd_inputs(
             (variant.seq_len, variant.seq_len), dtype=torch.float16
         ).npu(),
         "output_pto": torch.empty(shape, dtype=torch.float16).npu(),
-        "reference": _reference_cpu(query_cpu, key_cpu, value_cpu, variant),
     }
+    if _use_npu_reference(variant):
+        inputs["reference"] = run_torch_npu_flash_attention_score(inputs)[0].float().cpu()
+    else:
+        inputs["reference"] = _reference_cpu(query_cpu, key_cpu, value_cpu, variant)
+    return inputs
 
 
 def run_torch_npu_flash_attention_score(inputs: dict[str, object]):
@@ -123,11 +137,20 @@ def run_torch_npu_flash_attention_score(inputs: dict[str, object]):
 
 
 def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) -> torch.Tensor:
-    wrapper(
-        inputs["output_pto"],
-        inputs["scores_pto"],
-        inputs["query_pto"],
-        inputs["key_t"],
-        inputs["value"],
-    )
+    variant = DenseBnsdVariant(**inputs["variant"])
+    output = inputs["output_pto"]
+    scores = inputs["scores_pto"]
+    query = inputs["query_pto"]
+    key_t = inputs["key_t"]
+    value = inputs["value"]
+
+    for batch_idx in range(variant.batch):
+        for head_idx in range(variant.heads):
+            wrapper(
+                output[batch_idx, head_idx],
+                scores,
+                query[batch_idx, head_idx],
+                key_t[batch_idx, head_idx],
+                value[batch_idx, head_idx],
+            )
     return inputs["output_pto"].float()

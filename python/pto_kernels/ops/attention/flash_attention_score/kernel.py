@@ -15,10 +15,10 @@ from pto_kernels.utils.tuning import tuned_int
 
 
 def _config() -> DenseAttentionConfig:
-    seq_len = tuned_int("PTO_ATTENTION_SEQ_LEN", 32, valid_values=(32, 64))
+    seq_len = tuned_int("PTO_ATTENTION_SEQ_LEN", 32, valid_values=(32, 64, 8192))
     return DenseAttentionConfig(
         seq_len=seq_len,
-        head_dim=tuned_int("PTO_ATTENTION_HEAD_DIM", 64, valid_values=(64, 128)),
+        head_dim=tuned_int("PTO_ATTENTION_HEAD_DIM", 64, valid_values=(64, 128, 512)),
         scores_dim=seq_len,
         qk_base_m=tuned_int("PTO_ATTENTION_QK_BASE_M", 16, valid_values=(16, 32, 64)),
         qk_base_n=tuned_int("PTO_ATTENTION_QK_BASE_N", 16, valid_values=(16, 32, 64)),
