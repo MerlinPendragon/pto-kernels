@@ -16,13 +16,13 @@ from pto_kernels.utils.tuning import tuned_int
 
 def _config() -> DenseAttentionConfig:
     seq_len = tuned_int("PTO_ATTENTION_SEQ_LEN", 32, valid_values=(32, 64, 8192))
-    qk_base_m = tuned_int("PTO_ATTENTION_QK_BASE_M", 16, valid_values=(16, 32, 64))
-    qk_base_n = tuned_int("PTO_ATTENTION_QK_BASE_N", 16, valid_values=(16, 32, 64))
+    qk_base_m = tuned_int("PTO_ATTENTION_QK_BASE_M", 16, valid_values=(16, 32, 64, 128))
+    qk_base_n = tuned_int("PTO_ATTENTION_QK_BASE_N", 16, valid_values=(16, 32, 64, 128))
     pv_base_m = tuned_int("PTO_ATTENTION_PV_BASE_M", 16, valid_values=(16, 32, 64))
     pv_base_n = tuned_int("PTO_ATTENTION_PV_BASE_N", 32, valid_values=(32, 64, 128))
     pv_base_k = tuned_int("PTO_ATTENTION_PV_BASE_K", 32, valid_values=(16, 32, 64))
     if seq_len >= 8192 and qk_base_m == 16 and qk_base_n == 16:
-        qk_base_m = 64
+        qk_base_m = 128
         qk_base_n = 64
     if seq_len >= 8192 and pv_base_m == 16:
         pv_base_m = 64
