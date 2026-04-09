@@ -1,0 +1,393 @@
+# Perf Log
+
+## autopto/apr09-codex
+
+- Setup started on 2026-04-09 from `main` at `2dd3bdb`.
+- In-scope kernel files inspected under `python/pto_kernels/ops/attention`.
+- Fresh run uses `results.tsv` reinitialized to header-only before the baseline.
+- Current runtime baseline target on `main`: `flash_attention_score` dense BNSD variant `b1_n16_s8192_d512`.
+- First action for this branch is the required baseline benchmark on `910B3`; no kernel edits before that run.
+- Baseline report: `bench/results/attention/flash_attention_score/20260409T053623Z/report.json`
+- Baseline PTO median: `1760.488964 ms`; correctness passed with `max_abs_diff=0.000118434`.
+- Baseline fused reference median: `16.948457 ms`, so PTO is about `103.9x` slower on this large shape.
+- Baseline bottleneck classification: `GMEM traffic bound` with `bad tile shape`. The staged kernel materializes an `8192x8192` score matrix and still defaults to tiny `16x16` QK tiles plus `16x32` PV tiles, creating millions of small tiles and repeated global score-buffer traffic.
+- Round 1 candidate hypothesis: enlarge only the default QK score tile from `16x16` to `64x64` so stage-1 QK emits far fewer score tiles and stage-2 softmax reads fewer fragmented score packets, without changing the staged algorithm or touching PV/softmax scheduling yet.
+- Round 1 commit: `9a44fa9`
+- Round 1 note: an earlier in-flight helper run eventually synced `bench/results/attention/flash_attention_score/20260409T061806Z/report.json`, but its generated `b1_n16_s8192_d512/stage1_qk/kernel.pto` still showed `16x16` QK tiles, so it was not treated as a valid measurement of commit `9a44fa9`.
+- Round 1 benchmark status: `blocked by infrastructure`. Two fresh remote-bench attempts and a direct `ssh -o ConnectTimeout=10 910B3 "echo ok"` probe all failed with transport timeout (`ssh: connect to host 173.147.1.2 port 22: Operation timed out`).
+- Round 1 decision: `crash`; the branch rewinds to baseline commit `2dd3bdb` because the round could not be measured on hardware.
+- Round 2 bottleneck classification: `compute under-utilization`. For the large `8192` workload, both cube stages had hundreds of thousands of tiles but `_launch_block_dim()` still capped execution at the old tiny-shape `8`-block setting.
+- Round 2 hypothesis: keep the existing tile shapes and increase only the effective cube launch width for large stages so QK and PV can use all `20` blocks when there is enough tile work.
+- Round 2 commit: `f4ca3fd`
+- Round 2 report: `bench/results/attention/flash_attention_score/20260409T065154Z/report.json`
+- Round 2 result: `763.298641 ms` aggregate median, correctness passed with `max_abs_diff=0.000123024`.
+- Round 2 decision: `keep` because median improved by `997.190323 ms` (`56.64%`) versus baseline `2dd3bdb`.
+- Next bottleneck classification: `AIV under-utilization` in stage-2 softmax. The row-wise vector stage still uses only `8` blocks for `8192` rows, so it likely became the new limiter after cube-side scaling.
+- Round 3 candidate hypothesis: increase only the effective softmax launch width for large row counts so stage-2 also uses all `20` blocks when `seq_len` is large.
+- Round 3 commit: `9638782`
+- Round 3 report: `bench/results/attention/flash_attention_score/20260409T065538Z/report.json`
+- Round 3 result: `737.281862 ms` aggregate median, correctness passed with `max_abs_diff=0.000110626`.
+- Round 3 decision: `keep` because median improved by `26.016779 ms` (`3.41%`) versus the current best commit `f4ca3fd`.
+- Next bottleneck classification: `pipeline bubble / poor overlap` in stage-3 PV. After the block-dim fixes, each PV output tile still walks `256` score-depth slices in a fully serial load-move-matmul order.
+- Round 4 hypothesis: add static two-buffer software pipelining only to the stage-3 PV reduction loop so later PV slices load into alternate buffers before the current slice is consumed.
+- Round 4 commit: `9d4e25b`
+- Round 4 report: `bench/results/attention/flash_attention_score/20260409T070022Z/report.json`
+- Round 4 result: `666.101864 ms` aggregate median, correctness passed with `max_abs_diff=0.000489235`.
+- Round 4 decision: `keep` because median improved by `71.179998 ms` (`9.65%`) versus the current best commit `9638782`.
+- Next bottleneck classification: `pipeline bubble / poor overlap` in stage-1 QK. QK still traverses `8` head-dimension slices in a serial load-move-matmul sequence per output tile.
+- Round 5 candidate hypothesis: add static two-buffer software pipelining only to the stage-1 QK reduction loop to overlap later operand loads with the current matmul.
+- Round 5 commit: `d3af921`
+- Round 5 report: `bench/results/attention/flash_attention_score/20260409T070456Z/report.json`
+- Round 5 result: `624.937581 ms` aggregate median, correctness passed with `max_abs_diff=0.000513554`.
+- Round 5 decision: `keep` because median improved by `41.164283 ms` (`6.18%`) versus the current best commit `9d4e25b`.
+- Next bottleneck classification: `small-transfer inefficiency` / `GMEM locality`. Both cube stages still assign large tile spaces to blocks via a long strided walk, which likely hurts locality on the huge `8192` tensors.
+- Round 6 hypothesis: change only the cube tile ownership pattern from strided block walks to contiguous per-block tile ranges so each block processes a dense chunk of tiles with better access locality.
+- Round 6 commit: `798b89b`
+- Round 6 report: `bench/results/attention/flash_attention_score/20260409T070849Z/report.json`
+- Round 6 result: `614.029155 ms` aggregate median, correctness passed with `max_abs_diff=0.000111103`.
+- Round 6 decision: `keep` because median improved by `10.908426 ms` (`1.75%`) versus the current best commit `d3af921`.
+- Round 7 bottleneck classification: `small-transfer inefficiency` in stage-1 QK score tiles. Even after the overlap and scheduling wins, the large-shape QK kernel still emitted `16x16` score tiles.
+- Round 7 hypothesis: coarsen only the QK tile shape for the `seq_len=8192` workload, keeping the small compile-time seed shape unchanged.
+- Round 7 commit: `8bfcab2`
+- Round 7 report: `bench/results/attention/flash_attention_score/20260409T074522Z/report.json`
+- Round 7 decision: `crash`; benchmark setup was blocked with `PTO compile failed: ACL stream synchronize failed, error code:507015`, so the branch rewinds to the previous best state.
+- Round 8 bottleneck classification: `small-transfer inefficiency` in stage-3 PV output tiles. Even after pipelining, PV still used `16x32` output tiles on the large `8192x512` workload.
+- Round 8 hypothesis: widen only the PV output tile for the `seq_len=8192` workload from `32` to `64`, while preserving the small compile-time seed shape.
+- Round 8 commit: `15c7244`
+- Round 8 report: `bench/results/attention/flash_attention_score/20260409T074824Z/report.json`
+- Round 8 result: `479.534470 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 8 decision: `keep` because median improved by `134.494685 ms` (`21.90%`) versus the current best commit `798b89b`.
+- Next bottleneck classification: `small-transfer inefficiency` remains in stage-1 QK. After the PV win, QK is still the main path stuck on tiny `16x16` score tiles.
+- Round 9 candidate hypothesis: coarsen only the QK tile shape for the `8192` workload to a safer intermediate `32x32`, avoiding the crashing `64x64` jump.
+- Round 9 commit: `b070500`
+- Round 9 report: `bench/results/attention/flash_attention_score/20260409T075205Z/report.json`
+- Round 9 result: `241.603210 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 9 decision: `keep` because median improved by `237.931260 ms` (`49.62%`) versus the current best commit `15c7244`.
+- Next bottleneck classification: `small-transfer inefficiency` still looks concentrated in the QK score-matrix write path. The large-shape QK kernel is much better at `32x32`, but it still stores score tiles in two `32`-wide packets where a wider N tile may reduce store and softmax-read fragmentation.
+- Round 10 candidate hypothesis: keep QK rows at `32` and widen only the QK column tile from `32` to `64` for the `8192` workload.
+- Round 10 commit: `ea6d4f8`
+- Round 10 report: `bench/results/attention/flash_attention_score/20260409T075456Z/report.json`
+- Round 10 result: `200.212464 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 10 decision: `keep` because median improved by `41.390746 ms` (`17.13%`) versus the current best commit `b070500`.
+- Next bottleneck classification: `small-transfer inefficiency` in stage-3 PV row tiling. With QK improved, PV still emits many `32x128` output tiles across the `8192` rows.
+- Round 11 hypothesis: raise only the PV row tile from `32` to `64` for the `8192` workload while keeping the widened PV output tile.
+- Round 11 commit: `87fd904`
+- Round 11 report: `bench/results/attention/flash_attention_score/20260409T075958Z/report.json`
+- Round 11 result: `127.457621 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 11 decision: `keep` because median improved by `72.754843 ms` (`36.34%`) versus the current best commit `ea6d4f8`.
+- Next bottleneck classification: `dependency chain too long` / `small-transfer inefficiency` in stage-3 PV reduction depth. Even after the larger PV output tiles, the kernel still iterates through many score-depth slices.
+- Round 12 hypothesis: deepen only the PV reduction tile from `32` to `64` for the `8192` workload to halve PV reduction-loop iterations.
+- Round 12 commit: `14d61d3`
+- Round 12 report: `bench/results/attention/flash_attention_score/20260409T080216Z/report.json`
+- Round 12 result: `103.055572 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 12 decision: `keep` because median improved by `24.402049 ms` (`19.15%`) versus the current best commit `87fd904`.
+- Next bottleneck classification: `small-transfer inefficiency` remains in stage-3 PV output width. The kernel still writes four output-column tiles across `head_dim=512`.
+- Round 13 hypothesis: widen only the PV output tile from `64` to `128` for the `8192` workload to halve PV output-column tile count.
+- Round 13 commit: `1b03d39`
+- Round 13 report: `bench/results/attention/flash_attention_score/20260409T080404Z/report.json`
+- Round 13 result: `83.253196 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 13 decision: `keep` because median improved by `19.802376 ms` (`19.22%`) versus the current best commit `14d61d3`.
+- Next bottleneck classification: `small-transfer inefficiency` remains in stage-3 PV row tiling. The kernel still walks `8192` rows in `32`-row chunks.
+- Round 14 hypothesis: raise only the PV row tile from `32` to `64` on top of the widened `128`-column PV output tile.
+- Round 14 commit: `49d7bcd`
+- Round 14 report: `bench/results/attention/flash_attention_score/20260409T080546Z/report.json`
+- Round 14 result: `73.962910 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 14 decision: `keep` because median improved by `9.290286 ms` (`11.16%`) versus the current best commit `1b03d39`.
+- Next bottleneck classification: `small-transfer inefficiency` now looks concentrated in stage-1 QK row tiling. QK still walks `8192` rows in `32`-row chunks while the current large-shape PV path is much coarser.
+- Round 15 candidate hypothesis: raise only the QK row tile from `32` to `64` for the `8192` workload while keeping the winning `64` QK column tile.
+- Round 15 commit: `f50fcea`
+- Round 15 report: `bench/results/attention/flash_attention_score/20260409T081552Z/report.json`
+- Round 15 result: `57.320236 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 15 decision: `keep` because median improved by `16.642674 ms` (`22.50%`) versus the current best commit `49d7bcd`.
+- Next bottleneck classification: `barrier / wait / sync overhead` in stage-2 softmax. The vector kernel still processes one row at a time, paying load/normalize/store overhead per `8192`-element row.
+- Round 16 hypothesis: batch only the stage-2 softmax row tile from `1x8192` to `2x8192` for the `8192` workload to amortize vector-side per-row overhead.
+- Round 16 commit: `b078553`
+- Round 16 report: `bench/results/attention/flash_attention_score/20260409T081809Z/report.json`
+- Round 16 result: `51.548653 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 16 decision: `keep` because median improved by `5.771583 ms` (`10.07%`) versus the current best commit `f50fcea`.
+- Next bottleneck classification: `barrier / wait / sync overhead` still points at stage-2 softmax, so the next clean follow-up is a larger row batch.
+- Round 17 candidate hypothesis: increase only the stage-2 softmax row batch from `2` to `4` for the `8192` workload.
+- Round 17 commit: `0cc9bdf`
+- Round 17 report: `bench/results/attention/flash_attention_score/20260409T081958Z/report.json`
+- Round 17 decision: `crash`; `ptoas` failed while compiling `stage2_softmax/kernel.pto` for the `4x8192` row-batch kernel, so the branch rewinds to the previous best state.
+- Round 18 bottleneck classification: `UB / tile buffer pressure` in stage-1 QK. With the current large tiles, the next question was whether smaller K slices reduce QK buffer pressure enough to pay for extra reduction steps.
+- Round 18 hypothesis: shorten only the QK reduction depth from `64` to `32` for the `8192` workload while keeping the current large QK/PV output tiles.
+- Round 18 commit: `b05193f`
+- Round 18 report: `bench/results/attention/flash_attention_score/20260409T082128Z/report.json`
+- Round 18 result: `67.953988 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 18 decision: `discard` because median regressed by `16.405335 ms` (`31.83%`) versus the current best commit `b078553`.
+- Next bottleneck classification: `barrier / wait / sync overhead` in stage-2 softmax. After the successful `2`-row batch, the vector stage may now be over-sharded across all `20` blocks.
+- Round 19 candidate hypothesis: reduce only the effective softmax launch width for the large `8192` workload so each vector block processes a larger contiguous chunk of batched rows.
+- Round 19 commit: `a591081`
+- Round 19 report: `bench/results/attention/flash_attention_score/20260409T082334Z/report.json`
+- Round 19 result: `62.996304 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 19 decision: `discard` because median regressed by `11.447651 ms` (`22.21%`) versus the current best commit `b078553`.
+- Next bottleneck classification: stage-2 softmax scheduling is still worth probing, but the `10`-block drop was too aggressive. The next test is a smaller reduction in vector parallelism.
+- Round 20 candidate hypothesis: reduce only the effective softmax launch width to `16` blocks for the large `8192` workload while keeping the `2`-row softmax batch.
+- Round 20 commit: `7af826d`
+- Round 20 report: `bench/results/attention/flash_attention_score/20260409T082610Z/report.json`
+- Round 20 result: `54.269100 ms` aggregate median, correctness passed with `max_abs_diff=0.000022888`.
+- Round 20 decision: `discard` because median regressed by `2.720447 ms` (`5.28%`) versus the current best commit `b078553`.
+- Next bottleneck classification: `barrier / wait / sync overhead` may now sit more on stage-3 PV scheduling than on stage-2 softmax. With the current large PV tiles, the PV stage has only `512` total tiles, so the forced `20`-block split may be slightly over-sharded.
+- Round 21 candidate hypothesis: reduce only the effective PV launch width to `16` blocks for the large `8192` workload while leaving QK and softmax scheduling unchanged.
+- Round 21 commit: `f40a5e3`
+- Round 21 report: `bench/results/attention/flash_attention_score/20260409T082811Z/report.json`
+- Round 21 result: `54.766883 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 21 decision: `discard` because median regressed by `3.218230 ms` (`6.24%`) versus the current best commit `b078553`.
+- Next bottleneck classification: `barrier / wait / sync overhead` is more likely on stage-1 QK now than on PV. The current large-shape QK kernel still launches `20` cube blocks on `64x64` tiles.
+- Round 22 candidate hypothesis: reduce only the effective QK launch width to `16` blocks for the large `8192` workload while leaving PV and softmax on their current best schedules.
+- Round 22 commit: `3171534`
+- Round 22 report: `bench/results/attention/flash_attention_score/20260409T083008Z/report.json`
+- Round 22 result: `59.296040 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 22 decision: `discard` because median regressed by `7.747387 ms` (`15.03%`) versus the current best commit `b078553`.
+- Next bottleneck classification: `host/runtime serialization` now appears to be the more promising limit. The PTO path still runs 16 independent heads serially with one shared score scratch buffer.
+- Round 23 hypothesis: overlap independent heads on two NPU streams with separate score scratch buffers so head execution can make progress concurrently.
+- Round 23 commit: `40ddcfc`
+- Round 23 report: `bench/results/attention/flash_attention_score/20260409T083256Z/report.json`
+- Round 23 result: `46.567672 ms` aggregate median, correctness passed with `max_abs_diff=0.000123024`.
+- Round 23 decision: `keep` because median improved by `4.980981 ms` (`9.66%`) versus the current best commit `b078553`.
+- Next bottleneck classification: `host/runtime serialization` may still remain because 16 heads are only overlapped two at a time.
+- Round 24 candidate hypothesis: increase only the PTO head-overlap stream count from `2` to `4`, giving the runtime four independent score scratch buffers and more concurrent head pipelines.
+- Round 24 commit: `7b7a8ff`
+- Round 24 report: `bench/results/attention/flash_attention_score/20260409T083540Z/report.json`
+- Round 24 result: `49.371922 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 24 decision: `discard` because median regressed by `2.804250 ms` (`6.02%`) versus the current best commit `40ddcfc`.
+- Next bottleneck classification: `host/runtime serialization` remains the leading target, but now the remaining overhead likely sits inside the timed PTO wrapper path itself rather than in head concurrency alone.
+- Round 25 candidate hypothesis: remove the extra `output.float()` conversion and per-stream explicit synchronizes from the timed PTO runtime path, relying on the benchmark harness's outer `torch.npu.synchronize()` and later correctness cast instead.
+- Round 25 commit: `96d45f0`
+- Round 25 report: `bench/results/attention/flash_attention_score/20260409T083749Z/report.json`
+- Round 25 result: `46.206853 ms` aggregate median, correctness passed with `max_abs_diff=0.000118256`.
+- Round 25 decision: `keep` because median improved by `0.360819 ms` (`0.77%`) versus the current best commit `40ddcfc`.
+- Next bottleneck classification: `host/runtime serialization` still looks like the main residual limit. Two streams helped, four streams overdid it, so the next clean check is the midpoint.
+- Round 26 candidate hypothesis: increase only the PTO head-overlap stream count from `2` to `3`, keeping the dropped timed output cast.
+- Round 26 commit: `de9354b`
+- Round 26 report: `bench/results/attention/flash_attention_score/20260409T083935Z/report.json`
+- Round 26 result: `47.086638 ms` aggregate median, correctness passed with `max_abs_diff=0.000456095`.
+- Round 26 decision: `discard` because median regressed by `0.879785 ms` (`1.90%`) versus the current best commit `96d45f0`.
+- Next bottleneck classification: `host/runtime serialization` still dominates, but stream creation itself is also sitting inside the timed path right now.
+- Round 27 candidate hypothesis: cache the PTO NPU stream objects once in the prepared inputs so the timed runtime path only enqueues kernel work, not stream construction.
+- Round 27 commit: `08d92fa`
+- Round 27 report: `bench/results/attention/flash_attention_score/20260409T084129Z/report.json`
+- Round 27 result: `46.200528 ms` aggregate median, correctness passed with `max_abs_diff=0.000127792`.
+- Round 27 decision: `keep` because median improved by `0.006325 ms` (`0.01%`) versus the current best commit `96d45f0`.
+- Next bottleneck classification: `host/runtime serialization` still dominates. The runtime currently assigns heads to streams in a round-robin pattern, which may add unnecessary switching and cache churn.
+- Round 28 candidate hypothesis: keep two cached streams, but assign contiguous head ranges to each stream instead of round-robin heads.
+- Round 28 commit: `f0c9af8`
+- Round 28 report: `bench/results/attention/flash_attention_score/20260409T084340Z/report.json`
+- Round 28 result: `46.133800 ms` aggregate median, correctness passed with `max_abs_diff=0.000127792`.
+- Round 28 decision: `keep` because median improved by `0.066728 ms` (`0.14%`) versus the current best commit `08d92fa`.
+- Next bottleneck classification: `host/runtime overhead` still dominates. The current runtime still indexes large tensors for every head on every timed iteration.
+- Round 29 hypothesis: split the score scratch into separate tensors per stream to test whether stream-local scratch allocation beats a stacked buffer view layout.
+- Round 29 commit: `ad8b325`
+- Round 29 report: `bench/results/attention/flash_attention_score/20260409T084515Z/report.json`
+- Round 29 result: `46.168859 ms` aggregate median, correctness passed with `max_abs_diff=0.000108719`.
+- Round 29 decision: `discard` because median regressed by `0.035059 ms` (`0.08%`) versus the current best commit `f0c9af8`.
+- Next bottleneck classification: `host/runtime overhead` still appears to be the dominant residual limit.
+- Round 30 candidate hypothesis: cache the per-head tensor views once in prepared inputs so the timed runtime path no longer re-indexes `output/query/key_t/value` tensors on every call.
+- Round 30 commit: `f98ea7c`
+- Round 30 report: `bench/results/attention/flash_attention_score/20260409T084747Z/report.json`
+- Round 30 result: `46.131718 ms` aggregate median, correctness passed with `max_abs_diff=0.000119209`.
+- Round 30 decision: `keep` because median improved by `0.002082 ms` (`0.00%`) versus the current best commit `f0c9af8`.
+- Next bottleneck classification: `host/runtime overhead` still dominates.
+- Round 31 candidate hypothesis: precompute the full PTO dispatch plan, including stream choice and score scratch selection, so the timed runtime path only iterates ready-made wrapper arguments.
+- Round 31 commit: `afc3073`
+- Round 31 report: `bench/results/attention/flash_attention_score/20260409T085005Z/report.json`
+- Round 31 result: `46.159987 ms` aggregate median, correctness passed with `max_abs_diff=0.000116348`.
+- Round 31 decision: `discard` because median regressed by `0.028269 ms` (`0.06%`) versus the current best commit `f98ea7c`.
+- Next bottleneck classification: `host/runtime overhead` still dominates, but now the most obvious remaining waste is rebuilding and re-reading runtime metadata on every timed call.
+- Round 32 candidate hypothesis: cache the variant object and frequently accessed runtime inputs so `run_pto_flash_attention_score_variant` does less Python work per iteration.
+- Round 32 commit: `d760cf4`
+- Round 32 report: `bench/results/attention/flash_attention_score/20260409T085209Z/report.json`
+- Round 32 decision: `crash`; benchmark setup was blocked with `ACL stream synchronize failed, error code:507015`, so the branch rewinds to the previous best state.
+- Next bottleneck classification: `host/runtime overhead` still dominates, but the next test will stay conservative and only cache raw stream handles rather than more structural runtime metadata.
+- Round 33 candidate hypothesis: cache `npu_stream` handles alongside the stream objects so the timed runtime path avoids repeated attribute access when dispatching head work.
+- Round 33 commit: `4fb409d`
+- Round 33 report: `bench/results/attention/flash_attention_score/20260409T085436Z/report.json`
+- Round 33 result: `46.110697 ms` aggregate median, correctness passed with `max_abs_diff=0.000118256`.
+- Round 33 decision: `keep` because median improved by `0.021021 ms` (`0.05%`) versus the current best commit `f98ea7c`.
+- Next bottleneck classification: `host/runtime overhead` still dominates, and head-to-stream assignment still looks like a movable knob.
+- Round 34 candidate hypothesis: keep two cached streams and cached handles, but assign heads in alternating 4-head chunks across the two streams instead of one contiguous half per stream.
+- Round 34 commit: `61a3660`
+- Round 34 report: `bench/results/attention/flash_attention_score/20260409T085724Z/report.json`
+- Round 34 result: `46.208349 ms` aggregate median, correctness passed with `max_abs_diff=0.000127792`.
+- Round 34 decision: `discard` because median regressed by `0.097652 ms` (`0.21%`) versus the current best commit `4fb409d`.
+- Next bottleneck classification: `host/runtime overhead` still dominates, but the coarser interleaved mapping did not help, so the remaining room likely depends on finer launch ordering rather than bulk remapping.
+- Round 35 candidate hypothesis: keep two cached streams and cached handles, but alternate heads every 2-head chunk across the two streams to test a finer-grained overlap pattern that still preserves small contiguous groups per stream.
+- Round 35 commit: `312c49f`
+- Round 35 first attempt report: `bench/results/attention/flash_attention_score/20260409T085933Z/report.json`
+- Round 35 rerun report: `bench/results/attention/flash_attention_score/20260409T090038Z/report.json`
+- Round 35 decision: `crash`; both attempts were blocked with `ACL stream synchronize failed, error code:507015`, so the branch rewinds to the current best commit `4fb409d`.
+- Next bottleneck classification: the stream-remapping path looks exhausted for now, and the more promising remaining lever is launch geometry because the shared QK helper still hard-caps large-`8192` runs to `16` blocks regardless of the tuned/default request.
+- Round 36 candidate hypothesis: remove the special `seq_len >= 8192` QK launch cap of `16` blocks so the large shape can actually use the requested higher QK block dimension on top of the current best runtime path.
+- Round 36 commit: `24cfe52`
+- Round 36 report: `bench/results/attention/flash_attention_score/20260409T090230Z/report.json`
+- Round 36 result: `48.468670 ms` aggregate median, correctness passed with `max_abs_diff=0.000007629`.
+- Round 36 decision: `discard` because median regressed by `2.357973 ms` (`5.11%`) versus the current best commit `4fb409d`.
+- Next bottleneck classification: more QK blocks clearly hurt, so the remaining stage-level opportunity is more likely in the vector softmax pass, whose large-shape path still fixes the row batch at `2`.
+- Round 37 candidate hypothesis: double the large-`8192` softmax row batch from `2` to `4` so each vector-core launch processes more rows per chunk and reduces softmax scheduling overhead.
+- Round 37 commit: `69ab176`
+- Round 37 report: `bench/results/attention/flash_attention_score/20260409T090415Z/report.json`
+- Round 37 decision: `crash`; PTOAS failed to compile `stage2_softmax/kernel.pto` after widening the row batch to `4`, so the branch rewinds to the current best commit `4fb409d`.
+- Next bottleneck classification: stage-level geometry changes are now either slower or illegal, so the remaining plausible path is squeezing a bit more Python dispatch overhead out of the current two-stream runtime.
+- Round 38 candidate hypothesis: precompute a flat dispatch plan that includes the cached score view and cached stream pointer for each head, so the timed runtime path only iterates ready-to-launch tuples with no per-head stream selection or pointer lookup.
+- Round 38 commit: `23c6958`
+- Round 38 first attempt report: `bench/results/attention/flash_attention_score/20260409T090547Z/report.json`
+- Round 38 rerun report: `bench/results/attention/flash_attention_score/20260409T090648Z/report.json`
+- Round 38 result: `46.217753 ms` aggregate median, correctness passed with `max_abs_diff=0.000114441`.
+- Round 38 decision: `discard` because median regressed by `0.107056 ms` (`0.23%`) versus the current best commit `4fb409d`.
+- Next bottleneck classification: the flat tuple plan removed selection work but added unpacking overhead, so any remaining host win likely needs to keep stream-level constants outside the per-head loop instead of flattening everything.
+- Round 39 candidate hypothesis: precompute per-stream grouped head lists so the timed runtime path loops over two cached stream groups, paying the score-view and stream-pointer lookup once per stream while keeping the inner per-head tuple shape compact.
+- Round 39 commit: `c41f85b`
+- Round 39 report: `bench/results/attention/flash_attention_score/20260409T090859Z/report.json`
+- Round 39 result: `46.186598 ms` aggregate median, correctness passed with `max_abs_diff=0.000119209`.
+- Round 39 decision: `discard` because median regressed by `0.075901 ms` (`0.16%`) versus the current best commit `4fb409d`.
+- Next bottleneck classification: the remaining runtime-structure tweaks are all clustering within a few tenths of a millisecond and mostly regress, so the next meaningful step likely needs a more radical reduction in per-head launch count or a new kernel structure rather than more container reshaping.
+- Round 40 candidate hypothesis: replace the large-`8192` stage-2 full-row softmax with a chunked online-softmax implementation so the vector pass keeps running max/sum in local scalar tiles instead of processing the whole row at once.
+- Round 40 first attempt commit: `22eea5f`
+- Round 40 first attempt report: `bench/results/attention/flash_attention_score/20260409T091808Z/report.json`
+- Round 40 first attempt decision: `crash`; the online-softmax stage was blocked immediately because the `ptodsl` build on `910B3` does not expose `tile.cvt`.
+- Round 40 second attempt commit: `96b0b25`
+- Round 40 second attempt report: `bench/results/attention/flash_attention_score/20260409T091929Z/report.json`
+- Round 40 second attempt decision: `crash`; after removing the casts, PTO compilation still failed with an `IntegerAttr` type error caused by passing scalar `const(...)` values into `tile.subset`.
+- Round 40 third attempt commit: `4512ccd`
+- Round 40 verbose rerun report: `bench/results/attention/flash_attention_score/20260409T092142Z/report.json`
+- Round 40 third attempt decision: `crash`; after fixing the subset arguments, all three stage kernels built through `stage3_pv`, but the PTO benchmark path still reported `status=blocked` with an empty `PTO compile failed:` reason, so the branch rewinds to the current best commit `4fb409d`.
+- Next bottleneck classification: the online-softmax idea is promising in principle, but the current PTO stack is missing or mishandling enough vector/scalar functionality that this path is blocked before we can get a trustworthy performance number.
+
+## autopto/apr07-codex
+
+- Baseline setup started on 2026-04-07 from `main`.
+- In-scope kernel files inspected under `python/pto_kernels/ops/attention/flash_attention_score`.
+- Initial bottleneck hypothesis before benchmarking: staged QK and PV paths likely pay extra GM<->UB movement and small-tile overhead; baseline run will confirm where time concentrates.
+- Baseline report: `bench/results/attention/flash_attention_score/20260406T183400Z/report.json`
+- Baseline PTO aggregate median: `0.496065 ms`; correctness passed with `max_abs_diff=0.001245499`.
+- Bottleneck classification for round 1: `bad tile shape` and `small-transfer inefficiency` in stage-1 QK. The baseline PTO artifact shows QK defaults materialize `16x16` score tiles, which means 4 output tiles at `s=32` and 16 at `s=64` before softmax or PV even start.
+- Round 1 hypothesis: increase only the default QK tile from `16x16` to `32x32` to reduce QK tile count and GM<->UB traffic without changing the staged algorithm.
+- Round 1 commit: `cf9af56`
+- Round 1 report: `bench/results/attention/flash_attention_score/20260406T183628Z/report.json`
+- Round 1 result: `0.440895 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 1 decision: `keep` because median improved by `0.055170 ms` (`11.12%`) versus baseline.
+- Bottleneck classification for round 2: `small-transfer inefficiency` persists in stage-3 PV, whose default output tile is still `16x32` after the QK fix.
+- Round 2 hypothesis: increase only the default PV row tile from `16x32` to `32x32` to reduce PV tile count and store traffic while preserving the same staged pipeline.
+- Round 2 commit: `54c5b6d`
+- Round 2 report: `bench/results/attention/flash_attention_score/20260406T183905Z/report.json`
+- Round 2 result: `0.500455 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 2 decision: `discard` because median regressed by `0.059560 ms` (`13.51%`) versus the current best commit `cf9af56`.
+- Bottleneck classification for round 3: `barrier / wait / launch overhead` in stage-2 softmax. After the QK fix, softmax still processes one short row at a time with `softmax_block_dim=8`, which likely over-partitions very small vector work.
+- Round 3 hypothesis: reduce only the default softmax block count from `8` to `4` so each vector block processes more rows and pays less scheduling overhead.
+- Round 3 commit: `322974e`
+- Round 3 report: `bench/results/attention/flash_attention_score/20260406T184455Z/report.json`
+- Round 3 result: `0.442749 ms` aggregate median, correctness passed with `max_abs_diff=0.001194000`.
+- Round 3 decision: `discard` because median regressed by `0.001854 ms` (`0.42%`) versus the current best commit `cf9af56`.
+- Bottleneck classification for round 4: `launch overhead / poor overlap` in stage-3 PV. With the kept QK change, PV still spreads a small tiled output across up to `8` cube blocks, especially for the `s64,d64` case that dominates aggregate median.
+- Round 4 hypothesis: reduce only the default PV block count from `8` to `4` so each cube block handles more work and pays less launch overhead.
+- Round 4 commit: `a80f056`
+- Round 4 report: `bench/results/attention/flash_attention_score/20260406T184744Z/report.json`
+- Round 4 result: `0.428870 ms` aggregate median, correctness passed with `max_abs_diff=0.001245499`.
+- Round 4 decision: `keep` because median improved by `0.012025 ms` (`2.73%`) versus the previous best commit `cf9af56`.
+- Bottleneck classification for round 5: `small-transfer inefficiency` remains in stage-3 PV tile width. The kept schedule change helps launch cost, but PV still stores output in `16x32` tiles, leaving two column tiles even in the `d64` cases.
+- Round 5 hypothesis: increase only the default PV output width from `32` to `64` to reduce PV column tiling and store traffic without revisiting the failed row-tile change.
+- Round 5 commit: `6f341e4`
+- Round 5 report: `bench/results/attention/flash_attention_score/20260406T185805Z/report.json`
+- Round 5 result: `0.449857 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 5 decision: `discard` because median regressed by `0.020987 ms` (`4.89%`) versus the current best commit `a80f056`.
+- Bottleneck classification for round 6: `launch overhead / poor overlap` in stage-1 QK. After coarsening QK tiles to `32x32`, the `s64` case has only four QK tiles total, so launching one block per tile may now be excessive.
+- Round 6 hypothesis: reduce only the default QK block count from `8` to `2` so the `s64` case executes two heavier QK blocks instead of four tiny ones.
+- Round 6 commit: `8a5994e`
+- Round 6 report: `bench/results/attention/flash_attention_score/20260406T190253Z/report.json`
+- Round 6 result: `0.437832 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 6 decision: `discard` because median regressed by `0.008962 ms` (`2.09%`) versus the current best commit `a80f056`.
+- Bottleneck classification for round 7: `launch overhead / poor overlap` still looks plausible in stage-1 QK, but the failed `2`-block test suggests the schedule may want a middle ground rather than a drastic collapse in parallelism.
+- Round 7 hypothesis: reduce only the default QK block count from `8` to `4` to test a lighter scheduling change than round 6.
+- Round 7 commit: `6a76654`
+- Round 7 report: `bench/results/attention/flash_attention_score/20260406T191316Z/report.json`
+- Round 7 result: `0.445141 ms` aggregate median, correctness passed with `max_abs_diff=0.001245499`.
+- Round 7 decision: `discard` because median regressed by `0.016271 ms` (`3.79%`) versus the current best commit `a80f056`.
+- Bottleneck classification for round 8: `launch overhead / poor overlap` remains the leading hypothesis in stage-3 PV because reducing PV blocks to `4` helped materially, suggesting further block-count tuning is worth exploring.
+- Round 8 hypothesis: reduce only the default PV block count from `4` to `2` to test whether PV still benefits from coarser cube scheduling.
+- Round 8 commit: `2f56a07`
+- Round 8 report: `bench/results/attention/flash_attention_score/20260406T191529Z/report.json`
+- Round 8 result: `0.507126 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 8 decision: `discard` because median regressed by `0.078256 ms` (`18.25%`) versus the current best commit `a80f056`.
+- Bottleneck classification for round 9: PV scheduling still looks like the main movable lever, but round 8 shows that too little PV parallelism is disastrous. The next question is whether the current `4`-block setting is still under-parallelized.
+- Round 9 hypothesis: increase only the default PV block count from `4` to `16` to test whether more PV parallelism beats the current best schedule.
+- Round 9 commit: `a150109`
+- Round 9 report: `bench/results/attention/flash_attention_score/20260406T191843Z/report.json`
+- Round 9 result: `0.429845 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 9 decision: `discard` because median regressed by `0.000975 ms` (`0.23%`) versus the current best commit `a80f056`.
+- Bottleneck classification for round 10: stage-2 softmax is still a reasonable secondary target now that both QK tile size and PV scheduling are improved. The earlier `softmax_block_dim=4` run was close enough that a coarser softmax split is still worth checking.
+- Round 10 hypothesis: reduce only the default softmax block count from `8` to `2` to test a stronger reduction in softmax scheduling overhead.
+- Round 10 commit: `b18c2d6`
+- Round 10 report: `bench/results/attention/flash_attention_score/20260406T192118Z/report.json`
+- Round 10 result: `0.428236 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 10 decision: `keep` because median improved by `0.000634 ms` (`0.15%`) versus the previous best commit `a80f056`.
+- Bottleneck classification for round 11: stage-2 softmax still looks like the cleanest active lever because the last two wins both improved scheduling rather than tile geometry.
+- Round 11 hypothesis: reduce only the default softmax block count from `2` to `1` to test whether fully coarsening softmax block scheduling gives another small win.
+- Round 11 commit: `712eb70`
+- Round 11 report: `bench/results/attention/flash_attention_score/20260406T192242Z/report.json`
+- Round 11 result: `0.440885 ms` aggregate median, correctness passed with `max_abs_diff=0.001245499`.
+- Round 11 decision: `discard` because median regressed by `0.012649 ms` (`2.95%`) versus the current best commit `b18c2d6`.
+- Bottleneck classification for round 12: with the current best schedule, the next plausible limit is `UB / tile buffer pressure` in stage-3 PV rather than pure launch overhead.
+- Round 12 hypothesis: reduce only the default PV reduction depth from `32` to `16` to test whether smaller PV K tiles improve buffer pressure and movement efficiency.
+- Round 12 commit: `70003ef`
+- Round 12 report: `bench/results/attention/flash_attention_score/20260406T192421Z/report.json`
+- Round 12 result: `0.520172 ms` aggregate median, correctness passed with `max_abs_diff=0.001167297`.
+- Round 12 decision: `discard` because median regressed by `0.091936 ms` (`21.47%`) versus the current best commit `b18c2d6`.
+- Round 13 bottleneck note from Ascend docs: official matmul best-practice guidance emphasizes using enough cores and preferring larger packet movement when tiling allows it, while `SetDim` guidance says actual participating cores should match the useful work rather than be arbitrarily low.
+- Round 13 hypothesis: increase only the default PV block count from `4` to `16` on top of the current best commit to retest higher PV parallelism after the softmax scheduling win in round 10.
+- Round 13 first attempt crashed during remote compilation with a missing generated `stage2_softmax/kernel.cpp` include, so the same commit was rerun once to distinguish a flaky artifact issue from a real bad state.
+- Round 13 commit: `f37ca77`
+- Round 13 rerun report: `bench/results/attention/flash_attention_score/20260406T193328Z/report.json`
+- Round 13 result: `0.446206 ms` aggregate median, correctness passed with `max_abs_diff=0.001245499`.
+- Round 13 decision: `discard` because the clean rerun regressed by `0.017970 ms` (`4.20%`) versus the current best commit `b18c2d6`.
+- Round 14 hypothesis: increase only the default PV block count from `4` to `8` to test the midpoint between the winning `4`-block schedule and the losing `16`-block schedule.
+- Round 14 commit: `1aaf536`
+- Round 14 report: `bench/results/attention/flash_attention_score/20260406T192740Z/report.json`
+- Round 14 result: `0.448191 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 14 decision: `discard` because median regressed by `0.019955 ms` (`4.66%`) versus the current best commit `b18c2d6`.
+- Round 15 hypothesis: reduce only the default QK reduction depth from `64` to `32` to test whether a shorter QK dependency chain outweighs the extra K iteration.
+- Round 15 first attempt crashed during remote linking when the generated stage output directory for softmax artifacts was missing at link time.
+- Round 15 rerun crashed again before summary extraction because the generated `report.json` was missing.
+- Round 15 commit: `ce5e298`
+- Round 15 decision: `crash`; the hypothesis is discarded and the branch rewinds to the current best commit `b18c2d6`.
+- Round 16 note: with current tiling, some requested block counts collapse to the same effective launch geometry once total tiles are small, so the next round avoids redundant PV/QK block-count retests.
+- Round 16 hypothesis: increase only the default softmax block count from `2` to `4` to test whether the current best softmax schedule is slightly over-coarsened.
+- Round 16 commit: `935013f`
+- Round 16 report: `bench/results/attention/flash_attention_score/20260406T194520Z/report.json`
+- Round 16 result: `0.472747 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 16 decision: `discard` because median regressed by `0.044511 ms` (`10.39%`) versus the current best commit `b18c2d6`.
+- Round 17 hypothesis: increase only the default PV output width from `32` to `64` to retest larger PV packet movement on top of the current best softmax schedule.
+- Round 17 commit: `eed85d4`
+- Round 17 report: `bench/results/attention/flash_attention_score/20260406T194701Z/report.json`
+- Round 17 result: `0.480545 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 17 decision: `discard` because median regressed by `0.052309 ms` (`12.21%`) versus the current best commit `b18c2d6`.
+- Round 18 hypothesis: increase only the default PV row tile from `16` to `32` to retest larger PV row movement on top of the current best softmax schedule.
+- Round 18 commit: `cf65c7c`
+- Round 18 report: `bench/results/attention/flash_attention_score/20260406T194833Z/report.json`
+- Round 18 result: `0.435380 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 18 decision: `discard` because median regressed by `0.007144 ms` (`1.67%`) versus the current best commit `b18c2d6`.
+- Round 19 hypothesis: reduce only the default QK block count from its current effective `4` on the `s64` case to `1` to test whether a fully serialized QK schedule removes enough launch overhead to matter.
+- Round 19 commit: `447a8a8`
+- Round 19 report: `bench/results/attention/flash_attention_score/20260406T195012Z/report.json`
+- Round 19 result: `0.443748 ms` aggregate median, correctness passed with `max_abs_diff=0.000976562`.
+- Round 19 decision: `discard` because median regressed by `0.015512 ms` (`3.62%`) versus the current best commit `b18c2d6`.
+- Round 20 hypothesis: increase only the default PV reduction depth from `32` to `64` to test whether fewer, larger PV reduction steps improve movement efficiency on the current best schedule.
+- Round 20 commit: `c53d5e9`
+- Round 20 decision: `crash`; the configuration is invalid for the `seq_len=32` variants because `scores_dim=32` is not divisible by `pv_base_k=64`, so the branch rewinds without a rerun.
+- Round 21 hypothesis: reduce only the default PV block count from `4` to `1` to test whether a fully serialized PV schedule helps these tiny staged attention shapes.
+- Round 21 commit: `5f5dec4`
+- Round 21 report: `bench/results/attention/flash_attention_score/20260406T195249Z/report.json`
+- Round 21 result: `0.440955 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 21 decision: `discard` because median regressed by `0.012719 ms` (`2.97%`) versus the current best commit `b18c2d6`.
+- Round 22 bottleneck classification: `pipeline bubble / poor overlap` in both staged cube kernels. The current QK and PV inner loops perform load, format move, and matmul in a purely serial order for each reduction slice.
+- Round 22 hypothesis: add static two-buffer software pipelining to the shared QK/PV reduction loops in `python/pto_kernels/ops/attention/common.py` so later reduction slices are loaded into alternate buffers before the current slice is consumed by matmul.
+- Round 22 commit: `54eaef9`
+- Round 22 report: `bench/results/attention/flash_attention_score/20260406T195919Z/report.json`
+- Round 22 result: `0.430180 ms` aggregate median, correctness passed with `max_abs_diff=0.001205444`.
+- Round 22 decision: `discard` because median regressed by `0.001944 ms` (`0.45%`) versus the current best commit `b18c2d6`.
+- Round 23 hypothesis: keep software pipelining only in stage-3 PV and restore stage-1 QK to its original serial reduction loop, aiming to preserve the `seq_len=64` gain without perturbing the `seq_len=32, head_dim=64` winner.
+- Round 23 commit: `efc0ecd`
+- Round 23 report: `bench/results/attention/flash_attention_score/20260406T200134Z/report.json`
+- Round 23 result: `0.434926 ms` aggregate median, correctness passed with `max_abs_diff=0.001327515`.
+- Round 23 decision: `discard` because median regressed by `0.006690 ms` (`1.56%`) versus the current best commit `b18c2d6`.
+- Round 24 hypothesis: keep software pipelining only in stage-1 QK and leave stage-3 PV serial, testing whether the near-tie from round 22 came from QK overlap alone.

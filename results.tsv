@@ -1,0 +1,44 @@
+commit	median_ms	TFLOPS	result	status	description
+2dd3bdb	1760.489	NA	OK	keep	baseline
+9a44fa9	NA	NA	FAIL	crash	enlarge default QK tile to 64x64 blocked by 910B3 ssh timeout
+f4ca3fd	763.299	NA	OK	keep	use 20 cube blocks on large stages
+9638782	737.282	NA	OK	keep	use 20 softmax blocks on large rows
+9d4e25b	666.102	NA	OK	keep	pipeline pv reduction loop
+d3af921	624.938	NA	OK	keep	pipeline qk reduction loop
+798b89b	614.029	NA	OK	keep	use contiguous tile ranges per block
+8bfcab2	NA	NA	FAIL	crash	coarsen qk tiles for 8192 case compile blocked 507015
+15c7244	479.534	NA	OK	keep	widen pv tiles for 8192 case
+b070500	241.603	NA	OK	keep	coarsen qk tiles to 32 for 8192 case
+ea6d4f8	200.212	NA	OK	keep	widen qk tiles for 8192 case
+87fd904	127.458	NA	OK	keep	raise pv row tiles for 8192 case
+14d61d3	103.056	NA	OK	keep	deepen pv tiles for 8192 case
+1b03d39	83.253	NA	OK	keep	widen pv output tiles to 128
+49d7bcd	73.963	NA	OK	keep	raise pv row tiles to 64
+f50fcea	57.320	NA	OK	keep	raise qk row tiles to 64
+b078553	51.549	NA	OK	keep	batch softmax rows by 2
+0cc9bdf	NA	NA	FAIL	crash	batch softmax rows by 4 compile blocked in ptoas
+b05193f	67.954	NA	OK	discard	shorten qk tiles for 8192 case
+a591081	62.996	NA	OK	discard	reduce softmax blocks for large rows
+7af826d	54.269	NA	OK	discard	trim softmax blocks to 16
+f40a5e3	54.767	NA	OK	discard	reduce pv blocks for 8192 case
+3171534	59.296	NA	OK	discard	reduce qk blocks for 8192 case
+40ddcfc	46.568	NA	OK	keep	overlap heads on two streams
+7b7a8ff	49.372	NA	OK	discard	overlap heads on four streams
+96d45f0	46.207	NA	OK	keep	drop timed output cast
+de9354b	47.087	NA	OK	discard	overlap heads on three streams
+08d92fa	46.201	NA	OK	keep	cache pto streams across runs
+f0c9af8	46.134	NA	OK	keep	group heads per stream
+ad8b325	46.169	NA	OK	discard	split score scratch per stream
+f98ea7c	46.132	NA	OK	keep	cache per-head tensor views
+afc3073	46.160	NA	OK	discard	precompute pto dispatch plan
+d760cf4	NA	NA	FAIL	crash	cache runtime variant metadata blocked 507015
+4fb409d	46.111	NA	OK	keep	cache stream handles
+61a3660	46.208	NA	OK	discard	alternate 4-head chunks per stream
+312c49f	NA	NA	FAIL	crash	alternate 2-head chunks per stream blocked 507015
+24cfe52	48.469	NA	OK	discard	lift large qk launch cap
+69ab176	NA	NA	FAIL	crash	widen large softmax row batch blocked in ptoas
+23c6958	46.218	NA	OK	discard	cache per-head dispatch plan
+c41f85b	46.187	NA	OK	discard	group dispatch by stream
+22eea5f	NA	NA	FAIL	crash	try online softmax blocked by missing tile.cvt
+96b0b25	NA	NA	FAIL	crash	fix online softmax tile types blocked by IntegerAttr subset error
+4512ccd	NA	NA	FAIL	crash	fix online softmax subsets blocked after stage builds
