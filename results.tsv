@@ -42,3 +42,15 @@ c41f85b	46.187	NA	OK	discard	group dispatch by stream
 22eea5f	NA	NA	FAIL	crash	try online softmax blocked by missing tile.cvt
 96b0b25	NA	NA	FAIL	crash	fix online softmax tile types blocked by IntegerAttr subset error
 4512ccd	NA	NA	FAIL	crash	fix online softmax subsets blocked after stage builds
+c041be1	39.767	NA	OK	keep	widen large qk row tiles to 128
+e910eec	32.516	NA	OK	keep	widen large qk score tiles to 128
+f0ac8ff	35.932	NA	OK	discard	raise large qk row tiles to 256
+71ac82a	31.875	NA	OK	keep	widen large qk score tiles to 256
+6ede0d4	NA	NA	FAIL	crash	try maximal large qk tiles blocked in stage1 ptoas
+3b56464	25.797	NA	OK	keep	widen large pv row tiles to 128
+a621a86	23.833	NA	OK	keep	widen large pv score tiles to 256
+dc05243	27.762	NA	OK	discard	try taller large pv rows
+f2a0427	NA	NA	FAIL	crash	try maximal large pv width blocked in stage3 ptoas
+50039c3	21.287	NA	OK	keep	overlap large heads on four streams
+facb74c	NA	NA	FAIL	crash	try deeper large pv reduction blocked in stage3 ptoas
+9e72596	24.833	NA	OK	discard	try eight stream overlap
