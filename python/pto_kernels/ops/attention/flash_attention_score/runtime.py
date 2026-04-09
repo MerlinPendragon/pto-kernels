@@ -85,8 +85,6 @@ def _use_npu_reference(variant: DenseBnsdVariant) -> bool:
 
 
 def _pto_stream_count(variant: DenseBnsdVariant) -> int:
-    if variant.heads >= 3 and variant.seq_len >= 8192:
-        return 3
     return 1
 
 
