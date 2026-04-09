@@ -85,8 +85,8 @@ def _use_npu_reference(variant: DenseBnsdVariant) -> bool:
 
 
 def _pto_stream_count(variant: DenseBnsdVariant) -> int:
-    if variant.heads >= 4 and variant.seq_len >= 8192:
-        return 4
+    if variant.heads >= 2 and variant.seq_len >= 8192:
+        return 2
     return 1
 
 
@@ -169,8 +169,9 @@ def run_pto_flash_attention_score_variant(wrapper, inputs: dict[str, object]) ->
     if stream_count > 1:
         streams = inputs["pto_streams"]
         stream_ptrs = inputs["pto_stream_ptrs"]
+        heads_per_stream = (variant.heads + stream_count - 1) // stream_count
         for flat_head_idx, (out_view, query_view, key_t_view, value_view) in enumerate(head_views):
-            stream_idx = flat_head_idx % stream_count
+            stream_idx = min((flat_head_idx % variant.heads) // heads_per_stream, stream_count - 1)
             stream = streams[stream_idx]
             wrapper(
                 out_view,
