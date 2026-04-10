@@ -54,3 +54,11 @@ f2a0427	NA	NA	FAIL	crash	try maximal large pv width blocked in stage3 ptoas
 50039c3	21.287	NA	OK	keep	overlap large heads on four streams
 facb74c	NA	NA	FAIL	crash	try deeper large pv reduction blocked in stage3 ptoas
 9e72596	24.833	NA	OK	discard	try eight stream overlap
+ef5c699	31.945	NA	OK	discard	reuse softmax input buffer
+cdfa57f	24.317	NA	OK	discard	widen large softmax launch blocks to 40
+80f3d65	24.054	NA	OK	discard	raise large qk launch cap to 20
+9d219a6	24.325	NA	OK	discard	round-robin large head dispatch on four streams
+2cf653d	23.938	NA	OK	discard	retest large overlap on two streams
+413ea4b	22.946	NA	OK	discard	retest large overlap on three streams
+20e147f	25.498	NA	OK	discard	round-robin three-stream dispatch
+d1b18d2	26.055	NA	OK	discard	retest large overlap on one stream
